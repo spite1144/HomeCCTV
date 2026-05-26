@@ -42,10 +42,21 @@ def get_secret(secrets: dict[str, str], key: str) -> str:
     return value
 
 
+def encode_rtsp_credential(value: str) -> str:
+    """Encode a RTSP username/password for the URL userinfo section.
+
+    Percent signs are preserved so pre-encoded credentials such as %21 and %40
+    are not double encoded into %2521 and %2540. This supports both:
+    - raw secrets: abc!def@123 -> abc%21def%40123
+    - pre-encoded secrets: abc%21def%40123 -> abc%21def%40123
+    """
+    return quote(value, safe="%")
+
+
 def build_rtsp_url(cfg: dict[str, Any], secrets: dict[str, str]) -> str:
     camera = cfg["camera"]
-    username = quote(get_secret(secrets, camera.get("username_env", "TAPO_RTSP_USER")), safe="")
-    password = quote(get_secret(secrets, camera.get("password_env", "TAPO_RTSP_PASS")), safe="")
+    username = encode_rtsp_credential(get_secret(secrets, camera.get("username_env", "TAPO_RTSP_USER")))
+    password = encode_rtsp_credential(get_secret(secrets, camera.get("password_env", "TAPO_RTSP_PASS")))
     host = camera["host"]
     port = int(camera.get("port", 554))
     path = camera.get("path", "/stream1")
