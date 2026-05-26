@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+CONFIG_PATH = os.environ.get("HOMECCTV_CONFIG", "/etc/homecctv/config.json")
+SECRETS_PATH = os.environ.get("HOMECCTV_SECRETS", "/etc/homecctv/secrets.env")
+RUNNING_PROCESS: subprocess.Popen[str] | None = None
+
+
+def load_json(path: str) -> dict[str, Any]:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_env(path: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not os.path.exists(path):
+        return values
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def get_secret(secrets: dict[str, str], key: str) -> str:
+    value = secrets.get(key) or os.environ.get(key)
+    if not value:
+        raise RuntimeError(f"Missing required secret: {key}")
+    return value
+
+
+def build_rtsp_url(cfg: dict[str, Any], secrets: dict[str, str]) -> str:
+    camera = cfg["camera"]
+    username = quote(get_secret(secrets, camera.get("username_env", "TAPO_RTSP_USER")), safe="")
+    password = quote(get_secret(secrets, camera.get("password_env", "TAPO_RTSP_PASS")), safe="")
+    host = camera["host"]
+    port = int(camera.get("port", 554))
+    path = camera.get("path", "/stream1")
+    if not path.startswith("/"):
+        path = f"/{path}"
+    return f"rtsp://{username}:{password}@{host}:{port}{path}"
+
+
+def ensure_output_dir(base_dir: Path, camera_name: str) -> None:
+    (base_dir / camera_name).mkdir(parents=True, exist_ok=True)
+
+
+def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
+    camera_name = cfg["camera"].get("name", "tapo-c220")
+    base_dir = Path(cfg.get("local_base_dir", "/recordings"))
+    ensure_output_dir(base_dir, camera_name)
+
+    segment_seconds = int(cfg.get("segment_minutes", 5)) * 60
+    output_pattern = str(
+        base_dir
+        / camera_name
+        / "%Y-%m-%d"
+        / f"{camera_name}_%Y-%m-%d_%H-%M-%S_TH.mp4"
+    )
+
+    return [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-rtsp_transport",
+        "tcp",
+        "-i",
+        rtsp_url,
+        "-map",
+        "0:v:0",
+        "-c",
+        "copy",
+        "-f",
+        "segment",
+        "-segment_time",
+        str(segment_seconds),
+        "-segment_atclocktime",
+        "1",
+        "-reset_timestamps",
+        "1",
+        "-strftime",
+        "1",
+        output_pattern,
+    ]
+
+
+def stop_process() -> None:
+    global RUNNING_PROCESS
+    if RUNNING_PROCESS and RUNNING_PROCESS.poll() is None:
+        RUNNING_PROCESS.terminate()
+        try:
+            RUNNING_PROCESS.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            RUNNING_PROCESS.kill()
+    RUNNING_PROCESS = None
+
+
+def handle_signal(signum: int, frame: Any) -> None:
+    stop_process()
+    sys.exit(0)
+
+
+def main() -> int:
+    global RUNNING_PROCESS
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    cfg = load_json(CONFIG_PATH)
+    secrets = load_env(SECRETS_PATH)
+    os.environ["TZ"] = cfg.get("timezone", "Asia/Bangkok")
+    time.tzset()
+
+    camera_name = cfg["camera"].get("name", "tapo-c220")
+    rtsp_url = build_rtsp_url(cfg, secrets)
+    cmd = build_ffmpeg_cmd(cfg, rtsp_url)
+
+    while True:
+        print(f"[{camera_name}] starting recorder", flush=True)
+        RUNNING_PROCESS = subprocess.Popen(cmd, text=True)
+        rc = RUNNING_PROCESS.wait()
+        print(f"[{camera_name}] recorder exited with code {rc}; restarting in 10s", flush=True)
+        time.sleep(10)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
