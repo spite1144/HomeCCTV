@@ -20,6 +20,36 @@ def run_command(cmd: list[str]) -> tuple[int, str, str]:
     return result.returncode, result.stdout, result.stderr
 
 
+def is_valid_media(file_path: Path) -> bool:
+    """Return True only when ffprobe can read the file as a completed media file."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(file_path),
+    ]
+    rc, out, err = run_command(cmd)
+    if rc != 0:
+        print(f"Skipping invalid media file: {file_path}: {err.strip()}")
+        return False
+
+    try:
+        duration = float(out.strip())
+    except ValueError:
+        print(f"Skipping media file with unknown duration: {file_path}")
+        return False
+
+    if duration <= 0:
+        print(f"Skipping zero-duration media file: {file_path}")
+        return False
+
+    return True
+
+
 def upload_file(file_path: Path, remote_dir: str) -> bool:
     cmd = [
         "rclone",
@@ -69,6 +99,9 @@ def main() -> int:
     files = [Path(x.strip()) for x in out.splitlines() if x.strip()]
 
     for file_path in files:
+        if not is_valid_media(file_path):
+            continue
+
         relative_parent = file_path.parent.relative_to(local_base)
         remote_dir = f"{remote_base}/{relative_parent}"
 
