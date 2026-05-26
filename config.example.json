@@ -1,0 +1,16 @@
+{
+  "timezone": "Asia/Bangkok",
+  "segment_minutes": 5,
+  "upload_min_age_minutes": 6,
+  "retention_days": 7,
+  "local_base_dir": "/recordings",
+  "remote_base_dir": "gdrive:CCTV/tapo-c220",
+  "camera": {
+    "name": "tapo-c220",
+    "host": "myhome.thddns.net",
+    "port": 18551,
+    "path": "/stream1",
+    "username_env": "TAPO_RTSP_USER",
+    "password_env": "TAPO_RTSP_PASS"
+  }
+}
