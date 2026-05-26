@@ -1,0 +1,17 @@
+[Unit]
+Description=HomeCCTV Recorder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=taporec
+WorkingDirectory=/opt/homecctv
+Environment=HOMECCTV_CONFIG=/etc/homecctv/config.json
+Environment=HOMECCTV_SECRETS=/etc/homecctv/secrets.env
+ExecStart=/usr/bin/python3 /opt/homecctv/src/recorder.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
