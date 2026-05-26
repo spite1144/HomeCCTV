@@ -64,6 +64,10 @@ def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
     ensure_output_dir(base_dir, camera_name)
 
     segment_seconds = int(cfg.get("segment_minutes", 5)) * 60
+    audio_enabled = bool(cfg.get("record_audio", True))
+    audio_bitrate = str(cfg.get("audio_bitrate", "64k"))
+    loglevel = str(cfg.get("ffmpeg_loglevel", "warning"))
+
     output_pattern = str(
         base_dir
         / camera_name
@@ -71,19 +75,47 @@ def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
         / f"{camera_name}_%Y-%m-%d_%H-%M-%S_TH.mp4"
     )
 
-    return [
+    cmd = [
         "ffmpeg",
         "-hide_banner",
         "-loglevel",
-        "warning",
+        loglevel,
+        "-nostdin",
         "-rtsp_transport",
         "tcp",
+        "-use_wallclock_as_timestamps",
+        "1",
+        "-fflags",
+        "+genpts",
         "-i",
         rtsp_url,
         "-map",
         "0:v:0",
-        "-c",
-        "copy",
+    ]
+
+    if audio_enabled:
+        cmd.extend([
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            audio_bitrate,
+            "-af",
+            "aresample=async=1:first_pts=0",
+        ])
+    else:
+        cmd.extend([
+            "-an",
+            "-c:v",
+            "copy",
+        ])
+
+    cmd.extend([
+        "-movflags",
+        "+faststart",
         "-f",
         "segment",
         "-segment_time",
@@ -95,7 +127,8 @@ def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
         "-strftime",
         "1",
         output_pattern,
-    ]
+    ])
+    return cmd
 
 
 def stop_process() -> None:
