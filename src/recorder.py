@@ -44,13 +44,6 @@ def get_secret(secrets: dict[str, str], key: str) -> str:
 
 
 def encode_rtsp_credential(value: str) -> str:
-    """Encode a RTSP username/password for the URL userinfo section.
-
-    Percent signs are preserved so pre-encoded credentials such as %21 and %40
-    are not double encoded into %2521 and %2540. This supports both:
-    - raw secrets: abc!def@123 -> abc%21def%40123
-    - pre-encoded secrets: abc%21def%40123 -> abc%21def%40123
-    """
     return quote(value, safe="%")
 
 
@@ -67,18 +60,11 @@ def build_rtsp_url(cfg: dict[str, Any], secrets: dict[str, str]) -> str:
 
 
 def ensure_recording_dirs(base_dir: Path, camera_name: str, days_ahead: int = 2) -> None:
-    """Create camera folders for today and upcoming days.
-
-    FFmpeg's segment muxer does not create strftime subdirectories by itself.
-    Creating today and tomorrow ahead of time prevents failures at midnight.
-    """
     camera_dir = base_dir / camera_name
     camera_dir.mkdir(parents=True, exist_ok=True)
-
     today = datetime.now().date()
     for offset in range(days_ahead + 1):
-        day = today + timedelta(days=offset)
-        (camera_dir / day.isoformat()).mkdir(parents=True, exist_ok=True)
+        (camera_dir / (today + timedelta(days=offset)).isoformat()).mkdir(parents=True, exist_ok=True)
 
 
 def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
@@ -91,12 +77,14 @@ def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
     audio_bitrate = str(cfg.get("audio_bitrate", "32k"))
     loglevel = str(cfg.get("ffmpeg_loglevel", "error"))
     rw_timeout_microseconds = str(int(cfg.get("rtsp_rw_timeout_seconds", 30)) * 1_000_000)
+    segment_format = str(cfg.get("recording_segment_format", "mkv")).lower()
+    extension = "mkv" if segment_format == "mkv" else "mp4"
 
     output_pattern = str(
         base_dir
         / camera_name
         / "%Y-%m-%d"
-        / f"{camera_name}_%Y-%m-%d_%H-%M-%S_TH.mp4"
+        / f"{camera_name}_%Y-%m-%d_%H-%M-%S_TH.{extension}"
     )
 
     cmd = [
@@ -133,27 +121,43 @@ def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
             "aresample=async=1:first_pts=0",
         ])
     else:
+        cmd.extend(["-an", "-c:v", "copy"])
+
+    if segment_format == "mkv":
         cmd.extend([
-            "-an",
-            "-c:v",
-            "copy",
+            "-f",
+            "segment",
+            "-segment_format",
+            "matroska",
+            "-segment_time",
+            str(segment_seconds),
+            "-segment_atclocktime",
+            "1",
+            "-reset_timestamps",
+            "1",
+            "-strftime",
+            "1",
+            output_pattern,
+        ])
+    else:
+        cmd.extend([
+            "-movflags",
+            "+faststart",
+            "-f",
+            "segment",
+            "-segment_format",
+            "mp4",
+            "-segment_time",
+            str(segment_seconds),
+            "-segment_atclocktime",
+            "1",
+            "-reset_timestamps",
+            "1",
+            "-strftime",
+            "1",
+            output_pattern,
         ])
 
-    cmd.extend([
-        "-movflags",
-        "+faststart",
-        "-f",
-        "segment",
-        "-segment_time",
-        str(segment_seconds),
-        "-segment_atclocktime",
-        "1",
-        "-reset_timestamps",
-        "1",
-        "-strftime",
-        "1",
-        output_pattern,
-    ])
     return cmd
 
 
@@ -186,7 +190,6 @@ def main() -> int:
     camera_name = cfg["camera"].get("name", "tapo-c220")
     base_dir = Path(cfg.get("local_base_dir", "/recordings"))
     rtsp_url = build_rtsp_url(cfg, secrets)
-
     retry_seconds = int(cfg.get("reconnect_delay_seconds", 10))
 
     while True:
