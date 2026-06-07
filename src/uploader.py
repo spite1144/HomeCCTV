@@ -72,6 +72,30 @@ def upload_file(file_path: Path, remote_dir: str) -> bool:
     return True
 
 
+def list_ready_media_files(local_base: Path, min_age: int) -> list[Path]:
+    find_cmd = [
+        "find",
+        str(local_base),
+        "-type",
+        "f",
+        "(",
+        "-iname",
+        "*.mp4",
+        "-o",
+        "-iname",
+        "*.mkv",
+        ")",
+        "-mmin",
+        f"+{min_age}",
+    ]
+
+    rc, out, err = run_command(find_cmd)
+    if rc != 0:
+        raise RuntimeError(err.strip() or "find command failed")
+
+    return sorted(Path(x.strip()) for x in out.splitlines() if x.strip())
+
+
 def main() -> int:
     cfg = load_json(CONFIG_PATH)
 
@@ -80,23 +104,11 @@ def main() -> int:
     remote_base = cfg.get("remote_base_dir", f"gdrive:CCTV/{camera_name}")
     min_age = int(cfg.get("upload_min_age_minutes", 6))
 
-    find_cmd = [
-        "find",
-        str(local_base),
-        "-type",
-        "f",
-        "-name",
-        "*.mp4",
-        "-mmin",
-        f"+{min_age}",
-    ]
-
-    rc, out, err = run_command(find_cmd)
-    if rc != 0:
-        print(err)
-        return rc
-
-    files = [Path(x.strip()) for x in out.splitlines() if x.strip()]
+    try:
+        files = list_ready_media_files(local_base, min_age)
+    except RuntimeError as exc:
+        print(str(exc))
+        return 1
 
     for file_path in files:
         if not is_valid_media(file_path):
