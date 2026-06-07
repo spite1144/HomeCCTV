@@ -76,8 +76,8 @@ def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
     audio_enabled = bool(cfg.get("record_audio", True))
     audio_bitrate = str(cfg.get("audio_bitrate", "32k"))
     loglevel = str(cfg.get("ffmpeg_loglevel", "error"))
-    rw_timeout_microseconds = str(int(cfg.get("rtsp_rw_timeout_seconds", 30)) * 1_000_000)
-    segment_format = str(cfg.get("recording_segment_format", "mkv")).lower()
+    rtsp_timeout_microseconds = str(int(cfg.get("rtsp_rw_timeout_seconds", cfg.get("rtsp_timeout_seconds", 30))) * 1_000_000)
+    segment_format = str(cfg.get("recording_segment_format", "mp4")).lower()
     extension = "mkv" if segment_format == "mkv" else "mp4"
 
     output_pattern = str(
@@ -95,8 +95,8 @@ def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
         "-nostdin",
         "-rtsp_transport",
         "tcp",
-        "-rw_timeout",
-        rw_timeout_microseconds,
+        "-timeout",
+        rtsp_timeout_microseconds,
         "-use_wallclock_as_timestamps",
         "1",
         "-fflags",
