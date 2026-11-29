@@ -193,11 +193,20 @@ def stop_process() -> None:
     global RUNNING_PROCESS
     STOP_EVENT.set()
     if RUNNING_PROCESS and RUNNING_PROCESS.poll() is None:
-        RUNNING_PROCESS.terminate()
+        if os.name == "nt":
+            try:
+                # Allow FFmpeg to close the MKV segment cleanly when possible.
+                RUNNING_PROCESS.send_signal(signal.CTRL_BREAK_EVENT)
+                RUNNING_PROCESS.wait(timeout=10)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                RUNNING_PROCESS.terminate()
+        else:
+            RUNNING_PROCESS.terminate()
         try:
             RUNNING_PROCESS.wait(timeout=15)
         except subprocess.TimeoutExpired:
             RUNNING_PROCESS.kill()
+            RUNNING_PROCESS.wait(timeout=5)
     RUNNING_PROCESS = None
 
 
