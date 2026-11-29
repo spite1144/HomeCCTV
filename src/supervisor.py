@@ -19,6 +19,29 @@ GIB = 1024 ** 3
 STOP = False
 
 
+def acquire_single_instance(root: Path) -> Any:
+    """Hold an OS-level lock until process exit to prevent duplicate recorders."""
+    path = root / "logs" / "supervisor.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, ImportError):
+        handle.close()
+        raise RuntimeError("HomeCCTV supervisor is already running")
+    return handle
+
+
 def request_stop(*_args: Any) -> None:
     global STOP
     STOP = True
@@ -131,6 +154,14 @@ def write_status(root: Path, status: dict[str, Any]) -> None:
 def main(root: Path = ROOT) -> int:
     global STOP
     STOP = False
+    single_instance = acquire_single_instance(root)
+    try:
+        return run_supervisor(root)
+    finally:
+        single_instance.close()
+
+
+def run_supervisor(root: Path) -> int:
     configs = load_configs(root)
     if not (root / "config" / "secrets.env").is_file():
         raise FileNotFoundError("Missing local config/secrets.env")
