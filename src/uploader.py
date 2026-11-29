@@ -141,7 +141,20 @@ def main() -> int:
     if min_age < 1:
         raise ValueError("upload_min_age_minutes must be >= 1")
     failed = False
+    # Always leave the newest segment untouched: it may still be held open
+    # by FFmpeg even if its size/mtime has stopped changing temporarily.
+    all_media = []
+    if local_base.is_dir():
+        for candidate in local_base.rglob("*"):
+            if candidate.is_file() and candidate.suffix.lower() in MEDIA_SUFFIXES:
+                try:
+                    all_media.append((candidate.stat().st_mtime_ns, candidate))
+                except OSError:
+                    continue
+    newest = max(all_media)[1] if all_media else None
     for path in list_ready_media_files(local_base, min_age):
+        if path == newest:
+            continue
         if not is_file_stable(path, age_seconds=min_age * 60):
             continue
         if not is_valid_media(path):
