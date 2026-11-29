@@ -85,6 +85,31 @@ class SupervisorTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "local_base_dir"):
                 supervisor.load_configs(folder)
 
+    def test_refuse_production_upload_without_opt_in(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder / "config").mkdir()
+            for name in ("garage", "living"):
+                (folder / "config" / f"config-{name}.json").write_text(json.dumps({
+                    "camera": {"name": name.title()},
+                    "local_base_dir": str(folder / "recordings"),
+                    "remote_base_dir": f"gdrive:CCTV/{name.title()}",
+                }))
+            with self.assertRaisesRegex(ValueError, "production upload"):
+                supervisor.load_configs(folder)
+
+    def test_testing_remote_is_allowed(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder / "config").mkdir()
+            for name in ("garage", "living"):
+                (folder / "config" / f"config-{name}.json").write_text(json.dumps({
+                    "camera": {"name": name.title()},
+                    "local_base_dir": str(folder / "recordings"),
+                    "remote_base_dir": f"gdrive:CCTV-Test/{name.title()}",
+                }))
+            self.assertEqual(len(supervisor.load_configs(folder)), 2)
+
     def test_single_instance_lock(self):
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)
