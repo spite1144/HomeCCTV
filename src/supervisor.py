@@ -62,6 +62,15 @@ def load_configs(root: Path) -> dict[str, dict[str, Any]]:
             (root / "recordings").resolve()
         ).lower():
             raise ValueError(f"{path}: local_base_dir must be {root / 'recordings'}")
+        remote = str(cfg.get("remote_base_dir", ""))
+        test_remote = f"gdrive:CCTV-Test/{name.title()}"
+        live_remote = f"gdrive:CCTV/{name.title()}"
+        if remote not in (test_remote, live_remote):
+            raise ValueError(f"{path}: unexpected remote_base_dir {remote!r}")
+        if remote == live_remote and not (root / "config" / "production.enabled").is_file():
+            raise ValueError(
+                f"{path}: production upload requires config/production.enabled"
+            )
         configs[name] = cfg
     if configs["garage"]["local_base_dir"] != configs["living"]["local_base_dir"]:
         raise ValueError("Cameras must share a single recording root")
