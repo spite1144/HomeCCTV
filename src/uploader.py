@@ -81,6 +81,9 @@ def remote_path_for_file(remote_base: str, local_base: Path, path: Path) -> str:
     relative = path.relative_to(local_base)
     if not remote_base or ":" not in remote_base:
         raise ValueError("remote_base_dir must be an rclone remote, e.g. gdrive:CCTV-Test/Garage")
+    remote_name, remote_prefix = remote_base.split(":", 1)
+    if not remote_name or not remote_prefix.strip("/"):
+        raise ValueError("remote_base_dir must be restricted to a camera-specific folder")
     return remote_base.rstrip("/") + "/" + PurePosixPath(*relative.parts).as_posix()
 
 
