@@ -76,6 +76,31 @@ class UploaderTests(unittest.TestCase):
             os.utime(file, None)
             self.assertFalse(uploader.is_file_stable(file, 360, probe_delay=0))
 
+    def test_newest_segment_is_never_uploaded(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            date = base / "Garage" / "2026-11-29"
+            date.mkdir(parents=True)
+            newest = date / "latest.mkv"
+            newest.write_bytes(b"data")
+            old = time.time() - 3600
+            os.utime(newest, (old, old))
+            settings = base / "config.json"
+            import json
+            settings.write_text(json.dumps({
+                "camera": {"name": "Garage"},
+                "local_base_dir": str(base),
+                "remote_base_dir": "gdrive:CCTV-Test/Garage",
+                "upload_min_age_minutes": 6,
+            }), encoding="utf-8")
+            with patch.object(uploader, "CONFIG_PATH", str(settings)):
+                with patch.object(uploader, "is_file_stable", return_value=True):
+                    with patch.object(uploader, "is_valid_media", return_value=True):
+                        with patch.object(uploader, "upload_file") as attempt:
+                            self.assertEqual(uploader.main(), 0)
+                            attempt.assert_not_called()
+            self.assertTrue(newest.exists())
+
     def test_local_file_not_deleted_if_upload_unverified(self):
         with tempfile.TemporaryDirectory() as root:
             base = Path(root)
@@ -85,6 +110,8 @@ class UploaderTests(unittest.TestCase):
             file.write_bytes(b"data")
             old = time.time() - 600
             os.utime(file, (old, old))
+            newest = camera_dir / "current.mkv"
+            newest.write_bytes(b"currently open")
             settings = base / "config.json"
             settings.write_text(
                 '{"camera":{"name":"Garage"},"local_base_dir":'
