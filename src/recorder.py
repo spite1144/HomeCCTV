@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,6 +16,7 @@ from urllib.parse import quote
 CONFIG_PATH = os.environ.get("HOMECCTV_CONFIG", "/etc/homecctv/config.json")
 SECRETS_PATH = os.environ.get("HOMECCTV_SECRETS", "/etc/homecctv/secrets.env")
 RUNNING_PROCESS: subprocess.Popen[str] | None = None
+STOP_EVENT = threading.Event()
 
 
 def load_json(path: str) -> dict[str, Any]:
@@ -44,7 +46,7 @@ def get_secret(secrets: dict[str, str], key: str) -> str:
 
 
 def encode_rtsp_credential(value: str) -> str:
-    return quote(value, safe="%")
+    return quote(value, safe="")
 
 
 def build_rtsp_url(cfg: dict[str, Any], secrets: dict[str, str]) -> str:
@@ -65,6 +67,32 @@ def ensure_recording_dirs(base_dir: Path, camera_name: str, days_ahead: int = 2)
     today = datetime.now().date()
     for offset in range(days_ahead + 1):
         (camera_dir / (today + timedelta(days=offset)).isoformat()).mkdir(parents=True, exist_ok=True)
+
+
+def configure_timezone(cfg: dict[str, Any]) -> None:
+    timezone = str(cfg.get("timezone", "Asia/Bangkok"))
+    if os.name == "nt":
+        # FFmpeg uses the Windows system time zone for strftime filenames.
+        if timezone != "Asia/Bangkok":
+            raise RuntimeError("Windows deployment requires Asia/Bangkok timezone")
+        offset = datetime.now().astimezone().utcoffset()
+        if offset != timedelta(hours=7):
+            raise RuntimeError("Set Windows time zone to (UTC+07:00) Bangkok")
+    else:
+        os.environ["TZ"] = timezone
+        if hasattr(time, "tzset"):
+            time.tzset()
+
+
+def refresh_recording_dirs(
+    base_dir: Path, camera_name: str, stop_event: threading.Event
+) -> None:
+    # FFmpeg strftime expands filenames but does not create every date directory.
+    while not stop_event.wait(60):
+        try:
+            ensure_recording_dirs(base_dir, camera_name)
+        except OSError as exc:
+            print(f"[{camera_name}] directory refresh failed: {exc}", flush=True)
 
 
 def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
@@ -163,6 +191,7 @@ def build_ffmpeg_cmd(cfg: dict[str, Any], rtsp_url: str) -> list[str]:
 
 def stop_process() -> None:
     global RUNNING_PROCESS
+    STOP_EVENT.set()
     if RUNNING_PROCESS and RUNNING_PROCESS.poll() is None:
         RUNNING_PROCESS.terminate()
         try:
@@ -184,22 +213,32 @@ def main() -> int:
 
     cfg = load_json(CONFIG_PATH)
     secrets = load_env(SECRETS_PATH)
-    os.environ["TZ"] = cfg.get("timezone", "Asia/Bangkok")
-    time.tzset()
+    configure_timezone(cfg)
 
     camera_name = cfg["camera"].get("name", "tapo-c220")
     base_dir = Path(cfg.get("local_base_dir", "/recordings"))
     rtsp_url = build_rtsp_url(cfg, secrets)
     retry_seconds = int(cfg.get("reconnect_delay_seconds", 10))
+    if retry_seconds < 1:
+        raise ValueError("reconnect_delay_seconds must be >= 1")
+    ensure_recording_dirs(base_dir, camera_name)
+    threading.Thread(
+        target=refresh_recording_dirs,
+        args=(base_dir, camera_name, STOP_EVENT),
+        daemon=True,
+        name=f"{camera_name}-date-directories",
+    ).start()
 
-    while True:
+    while not STOP_EVENT.is_set():
         ensure_recording_dirs(base_dir, camera_name)
         cmd = build_ffmpeg_cmd(cfg, rtsp_url)
         print(f"[{camera_name}] starting recorder", flush=True)
-        RUNNING_PROCESS = subprocess.Popen(cmd, text=True)
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        RUNNING_PROCESS = subprocess.Popen(cmd, creationflags=flags)
         rc = RUNNING_PROCESS.wait()
         print(f"[{camera_name}] recorder exited with code {rc}; reconnecting in {retry_seconds}s", flush=True)
-        time.sleep(retry_seconds)
+        STOP_EVENT.wait(retry_seconds)
+    return 0
 
 
 if __name__ == "__main__":
