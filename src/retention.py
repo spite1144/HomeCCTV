@@ -27,6 +27,8 @@ def validate_remote_base(remote_base: str, camera_name: str) -> str:
         raise ValueError("remote_base_dir must name a scoped camera folder")
     if any(p in ("", ".", "..") or "\\" in p for p in parts):
         raise ValueError("remote_base_dir contains unsafe path elements")
+    if remote != "gdrive" or len(parts) != 2 or parts[0] not in ("CCTV", "CCTV-Test"):
+        raise ValueError("Retention is allowed only in gdrive:CCTV or gdrive:CCTV-Test")
     if parts[-1] != camera_name:
         raise ValueError("remote_base_dir must end with camera.name")
     return remote + ":" + "/".join(parts)
