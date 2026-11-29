@@ -1,0 +1,22 @@
+# Credentials
+secrets.env
+*.secrets.env
+.env
+.env.*
+
+# Runtime files
+__pycache__/
+*.pyc
+*.log
+*.pid
+supervise/
+
+# Local configuration and recordings
+config/
+recordings/
+logs/
+quarantine/
+HomeCCTV-backup-*/
+
+# Termux deployment - may contain live credentials
+termux-deploy/
