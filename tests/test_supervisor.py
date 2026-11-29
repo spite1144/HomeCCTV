@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import subprocess
 import tempfile
 import time
 import unittest
@@ -109,6 +110,25 @@ class SupervisorTests(unittest.TestCase):
                     "remote_base_dir": f"gdrive:CCTV-Test/{name.title()}",
                 }))
             self.assertEqual(len(supervisor.load_configs(folder)), 2)
+
+    def test_recorder_stop_file_allows_worker_to_exit(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder / "logs").mkdir()
+            marker = supervisor.recorder_stop_file(folder, "garage")
+            child = subprocess.Popen(
+                [sys.executable, "-c",
+                 "import pathlib,sys,time; p=pathlib.Path(sys.argv[1]); exec('while not p.exists(): time.sleep(0.05)')",
+                 str(marker)],
+            )
+            try:
+                supervisor.stop_child(child, marker)
+                self.assertTrue(marker.exists())
+                self.assertEqual(child.returncode, 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
 
     def test_single_instance_lock(self):
         with tempfile.TemporaryDirectory() as root:

@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 CONFIG_PATH = os.environ.get("HOMECCTV_CONFIG", "/etc/homecctv/config.json")
 SECRETS_PATH = os.environ.get("HOMECCTV_SECRETS", "/etc/homecctv/secrets.env")
-RUNNING_PROCESS: subprocess.Popen[str] | None = None
+RUNNING_PROCESS: subprocess.Popen[bytes] | None = None
 STOP_EVENT = threading.Event()
 
 
@@ -193,13 +193,20 @@ def stop_process() -> None:
     global RUNNING_PROCESS
     STOP_EVENT.set()
     if RUNNING_PROCESS and RUNNING_PROCESS.poll() is None:
-        if os.name == "nt":
+        if RUNNING_PROCESS.stdin is not None:
             try:
-                # Allow FFmpeg to close the MKV segment cleanly when possible.
-                RUNNING_PROCESS.send_signal(signal.CTRL_BREAK_EVENT)
-                RUNNING_PROCESS.wait(timeout=10)
+                # A private stdin pipe works without a shared Windows console.
+                RUNNING_PROCESS.stdin.write(b"q\n")
+                RUNNING_PROCESS.stdin.flush()
+                RUNNING_PROCESS.wait(timeout=15)
             except (OSError, ValueError, subprocess.TimeoutExpired):
-                RUNNING_PROCESS.terminate()
+                if RUNNING_PROCESS.poll() is None:
+                    RUNNING_PROCESS.terminate()
+            finally:
+                try:
+                    RUNNING_PROCESS.stdin.close()
+                except OSError:
+                    pass
         else:
             RUNNING_PROCESS.terminate()
         try:
@@ -211,8 +218,20 @@ def stop_process() -> None:
 
 
 def handle_signal(signum: int, frame: Any) -> None:
-    stop_process()
-    sys.exit(0)
+    STOP_EVENT.set()
+
+
+def stop_requested(stop_file: Path | None) -> bool:
+    return STOP_EVENT.is_set() or (stop_file is not None and stop_file.exists())
+
+
+def wait_for_exit(process: subprocess.Popen[bytes], stop_file: Path | None) -> int | None:
+    while not stop_requested(stop_file):
+        rc = process.poll()
+        if rc is not None:
+            return rc
+        STOP_EVENT.wait(0.25)
+    return None
 
 
 def main() -> int:
@@ -240,15 +259,31 @@ def main() -> int:
         name=f"{camera_name}-date-directories",
     ).start()
 
-    while not STOP_EVENT.is_set():
-        ensure_recording_dirs(base_dir, camera_name)
-        cmd = build_ffmpeg_cmd(cfg, rtsp_url)
-        print(f"[{camera_name}] starting recorder", flush=True)
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-        RUNNING_PROCESS = subprocess.Popen(cmd, creationflags=flags)
-        rc = RUNNING_PROCESS.wait()
-        print(f"[{camera_name}] recorder exited with code {rc}; reconnecting in {retry_seconds}s", flush=True)
-        STOP_EVENT.wait(retry_seconds)
+    stop_path = os.environ.get("HOMECCTV_STOP_FILE")
+    stop_file = Path(stop_path) if stop_path else None
+    try:
+        while not stop_requested(stop_file):
+            ensure_recording_dirs(base_dir, camera_name)
+            cmd = build_ffmpeg_cmd(cfg, rtsp_url)
+            print(f"[{camera_name}] starting recorder", flush=True)
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+            stdin = None
+            if os.name == "nt":
+                cmd[cmd.index("-nostdin")] = "-stdin"
+                stdin = subprocess.PIPE
+            RUNNING_PROCESS = subprocess.Popen(cmd, creationflags=flags, stdin=stdin)
+            rc = wait_for_exit(RUNNING_PROCESS, stop_file)
+            if stop_requested(stop_file):
+                break
+            if RUNNING_PROCESS.stdin is not None:
+                RUNNING_PROCESS.stdin.close()
+            RUNNING_PROCESS = None
+            print(f"[{camera_name}] recorder exited with code {rc}; reconnecting in {retry_seconds}s", flush=True)
+            deadline = time.monotonic() + retry_seconds
+            while time.monotonic() < deadline and not stop_requested(stop_file):
+                STOP_EVENT.wait(min(0.25, max(0.0, deadline - time.monotonic())))
+    finally:
+        stop_process()
     return 0
 
 

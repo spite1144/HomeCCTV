@@ -116,20 +116,41 @@ def disk_safe(recordings: Path, *, min_free_gib: int = 50,
     }
 
 
-def stop_child(child: subprocess.Popen[bytes] | None) -> None:
-    if child is None or child.poll() is not None:
+def recorder_stop_file(root: Path, camera: str) -> Path:
+    return root / "logs" / f"recorder-{camera}.stop"
+
+
+def stop_child(child: subprocess.Popen[bytes] | None,
+               stop_file: Path | None = None) -> None:
+    if child is None:
+        return
+    if stop_file is not None:
+        stop_file.touch()
+    if child.poll() is not None:
         return
     try:
-        if os.name == "nt":
+        if stop_file is not None:
+            # Recorder owns FFmpeg and closes it before exiting.
+            child.wait(timeout=45)
+        elif os.name == "nt":
             child.send_signal(signal.CTRL_BREAK_EVENT)
+            child.wait(timeout=25)
         else:
             child.terminate()
-        child.wait(timeout=25)
+            child.wait(timeout=25)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        try:
+        if child.poll() is None and os.name == "nt":
+            # Scope emergency cleanup to this worker's process tree only.
+            subprocess.run(
+                ["taskkill", "/PID", str(child.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=15, check=False,
+            )
+        if child.poll() is None:
             child.terminate()
+        try:
             child.wait(timeout=5)
-        except (OSError, subprocess.TimeoutExpired):
+        except subprocess.TimeoutExpired:
             child.kill()
             child.wait(timeout=5)
 
@@ -139,6 +160,10 @@ def spawn_child(root: Path, script: str, camera: str, log_path: Path
     env = os.environ.copy()
     env["HOMECCTV_CONFIG"] = str(root / "config" / f"config-{camera}.json")
     env["HOMECCTV_SECRETS"] = str(root / "config" / "secrets.env")
+    if script == "recorder.py":
+        stop_file = recorder_stop_file(root, camera)
+        stop_file.unlink(missing_ok=True)
+        env["HOMECCTV_STOP_FILE"] = str(stop_file)
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     stream = log_path.open("ab")
     try:
@@ -208,7 +233,7 @@ def run_supervisor(root: Path) -> int:
                 if proc and (not safe or proc.poll() is not None or stale):
                     if stale:
                         print(f"[{name}] no recent video; restarting", flush=True)
-                    stop_child(proc)
+                    stop_child(proc, recorder_stop_file(root, name))
                     recorders.pop(name, None)
                     handle = handles.pop(f"recorder-{name}", None)
                     if handle:
@@ -259,8 +284,10 @@ def run_supervisor(root: Path) -> int:
                     break
                 time.sleep(1)
     finally:
-        for proc in recorders.values():
-            stop_child(proc)
+        for name in recorders:
+            recorder_stop_file(root, name).touch()
+        for name, proc in recorders.items():
+            stop_child(proc, recorder_stop_file(root, name))
         for proc in uploader.values():
             stop_child(proc)
         for handle in handles.values():

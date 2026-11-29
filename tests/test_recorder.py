@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -51,6 +52,32 @@ class RecorderTests(unittest.TestCase):
         with patch.object(recorder.os, "name", "nt"):
             with self.assertRaisesRegex(RuntimeError, "Asia/Bangkok"):
                 recorder.configure_timezone({"timezone": "Europe/London"})
+
+    def test_stop_file_interrupts_wait_and_stdin_closes_child(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / "stop"
+            finished = Path(folder) / "finished"
+            child = subprocess.Popen(
+                [sys.executable, "-c",
+                 "import sys,pathlib; assert sys.stdin.readline().strip() == 'q'; pathlib.Path(sys.argv[1]).write_text('closed')",
+                 str(finished)],
+                stdin=subprocess.PIPE,
+            )
+            recorder.STOP_EVENT.clear()
+            try:
+                with patch.object(recorder, "RUNNING_PROCESS", child):
+                    marker.touch()
+                    self.assertIsNone(recorder.wait_for_exit(child, marker))
+                    recorder.stop_process()
+                self.assertEqual(child.returncode, 0)
+                self.assertEqual(finished.read_text(), "closed")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+                if child.stdin is not None:
+                    child.stdin.close()
+                recorder.STOP_EVENT.clear()
 
     def test_stop_without_running_ffmpeg_is_safe(self):
         with patch.object(recorder, "RUNNING_PROCESS", None):
