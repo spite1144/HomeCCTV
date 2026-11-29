@@ -219,6 +219,8 @@ def main() -> int:
     global RUNNING_PROCESS
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
+    if os.name == "nt":
+        signal.signal(signal.SIGBREAK, handle_signal)
 
     cfg = load_json(CONFIG_PATH)
     secrets = load_env(SECRETS_PATH)
