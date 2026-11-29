@@ -37,6 +37,10 @@ class RetentionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             retention.validate_remote_base("gdrive:CCTV/../Garage", "Garage")
 
+    def test_rejects_emby_path(self):
+        with self.assertRaises(ValueError):
+            retention.validate_remote_base("gdrive:EMBY/Garage", "Garage")
+
     def test_rejects_broad_remote_path(self):
         with self.assertRaises(ValueError):
             retention.validate_remote_base("gdrive:Garage", "Garage")
